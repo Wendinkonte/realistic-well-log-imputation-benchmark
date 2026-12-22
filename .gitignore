@@ -168,3 +168,11 @@ Thumbs.db
 
 # ---- Corpus-specific well-name aliases (a list of well names is identifying) ----
 configs/well_aliases.yaml
+
+# revision R2: never commit well data or per-interval statistics
+data_clean*/
+data_nobounds/
+*.las
+pos_records.csv
+pos_distance.csv
+pos_keep_*.npz
