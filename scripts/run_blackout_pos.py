@@ -28,6 +28,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from wellog_imputation.evaluation.harness import ChannelScaler, load, training_mask  # noqa: E402
+from wellog_imputation.evaluation.empirical import predict_segment  # noqa: E402
 from wellog_imputation.evaluation.positional import (SEED_BASE, catalogue_with_position,  # noqa: E402
                                                      distance_to_observed, draw_positional,
                                                      info_class, intact_segments)
@@ -38,6 +39,9 @@ LOGS = ["GR", "RHOB", "NPHI"]
 DIST_EDGES_M = [0, 1, 10, 100, 1000, np.inf]
 DIST_LABELS = ["<1", "1-10", "10-100", "100-1000", ">1000"]
 WHOLE_WELL = {"locf", "interp_linear"}
+#: Neural methods: trained as in the harness (mixed curriculum, seed 0) and evaluated through
+#: overlapping windows of the segment (stride T/2), as in blackout_emp.
+NEURAL = {"saits", "brits", "unet", "ae", "saits_mix", "brits_mix"}
 
 
 def well_arrays(data_dir, wells):
@@ -53,6 +57,8 @@ def main():
     ap.add_argument("--mask-seeds", type=int, default=5)
     ap.add_argument("--reps", type=int, default=5)
     ap.add_argument("--keep", default="", help="npz path for seed-0 true/pred values")
+    ap.add_argument("--epochs", type=int, default=100, help="neural methods only")
+    ap.add_argument("--folds", default="", help="comma-separated fold indices (default: all)")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
@@ -76,7 +82,8 @@ def main():
     dist = {}
     keep = {}
     T = X.shape[1]
-    for fk in range(len(wells)):
+    fold_list = [int(x) for x in args.folds.split(",")] if args.folds else range(len(wells))
+    for fk in fold_list:
         wid = f"W{fk + 1:02d}"
         tr = np.isin(wwin, folds["folds"][f"fold_{fk}"]["train"])
         sc = ChannelScaler().fit(X[tr])
@@ -92,8 +99,13 @@ def main():
             draws[ms] = [draw_positional(arr, segs, cat, rng) for _ in range(args.reps)]
         for meth in methods:
             t0 = time.time()
-            model = factory(meth)()
-            if meth not in ("mean", "locf", "interp_linear"):
+            if meth in NEURAL:
+                model = factory(meth, epochs=args.epochs, seed=0)()
+                Xin, Mtr = training_mask(Ztr, np.random.default_rng(0))
+                model.fit(Xin, Ztr, Mtr)
+            else:
+                model = factory(meth)()
+            if meth not in ("mean", "locf", "interp_linear") and meth not in NEURAL:
                 Xin = Ztr
                 if meth == "xgb_miss":
                     Xin, _ = training_mask(Ztr.copy(), np.random.default_rng(0))
@@ -104,6 +116,9 @@ def main():
                         Zin = sc.transform(Ain)
                         if meth in WHOLE_WELL:
                             pz = model.impute_well(Zin)[a:b]
+                        elif meth in NEURAL:
+                            pz = predict_segment(Zin[a:b].astype(np.float32), a,
+                                                 lambda W, st: model.impute(W), T)
                         else:
                             pz = model.impute(Zin[a:b][None])[0]
                         pred = sc.inverse(pz)
